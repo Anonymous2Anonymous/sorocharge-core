@@ -233,7 +233,7 @@ jobs:
           workspaces: crates/${{ matrix.crate }}/fuzz
 
       - name: Install cargo-fuzz
-        run: cargo install cargo-fuzz
+        run: cargo install cargo-fuzz --locked --version 0.12.0
 
       - name: Fuzz ${{ matrix.crate }}::${{ matrix.target }}
         # Run from inside `fuzz/` so its `rust-toolchain.toml` (nightly) is

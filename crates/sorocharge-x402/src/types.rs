@@ -459,6 +459,25 @@ pub struct SettlementResponse {
     pub amount: Option<String>,
 }
 
+/// The outcome of an x402 settlement attempt, distinguishing confirmed
+/// success, failure, and pending submission status carrying the transaction hash.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum SettlementOutcome {
+    Settled(SettlementResponse),
+    Failed(SettlementResponse),
+    Pending { transaction_hash: String, network: String },
+}
+
+/// The final status of a pending settlement when checked on-chain.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum SettlementStatus {
+    Pending,
+    Settled(SettlementResponse),
+    Failed { transaction_hash: String, reason: String },
+}
+
 /// The JSON body a facilitator's `/verify` returns.
 ///
 /// # Examples
