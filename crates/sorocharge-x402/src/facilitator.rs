@@ -23,8 +23,8 @@ use crate::error::X402Error;
 use crate::network::caip2_for_passphrase;
 use crate::tx::{parse_payment_transaction, rebuild_for_settlement, sign_transaction};
 use crate::types::{
-    SettleRequest, SettlementResponse, SupportedKind, SupportedResponse, VerifyRequest,
-    VerifyResponse,
+    SettleRequest, SettlementOutcome, SettlementResponse, SettlementStatus, SupportedKind,
+    SupportedResponse, VerifyRequest, VerifyResponse,
 };
 
 /// Fallback average Stellar ledger close time, used to convert
@@ -462,31 +462,31 @@ impl<'a> Facilitator<'a> {
     ///     Ok(())
     /// }
     /// ```
-    pub async fn settle(&self, request: &SettleRequest) -> Result<SettlementResponse, X402Error> {
+    pub async fn settle(&self, request: &SettleRequest) -> Result<SettlementOutcome, X402Error> {
         let network = request.payment_requirements.network.clone();
         let (tx, _auth_entry, params) = match self.validate(request).await {
             Ok(v) => v,
             Err(e) => {
-                return Ok(SettlementResponse {
+                return Ok(SettlementOutcome::Failed(SettlementResponse {
                     success: false,
                     error_reason: Some(e.to_string()),
                     payer: None,
                     transaction: String::new(),
                     network,
                     amount: None,
-                });
+                }));
             }
         };
 
         let ScAddress::Account(facilitator_account_id) = self.facilitator_address() else {
-            return Ok(SettlementResponse {
+            return Ok(SettlementOutcome::Failed(SettlementResponse {
                 success: false,
                 error_reason: Some("facilitator signer must be an Ed25519 account".to_string()),
                 payer: None,
                 transaction: String::new(),
                 network,
                 amount: None,
-            });
+            }));
         };
 
         let account = self
@@ -520,14 +520,14 @@ impl<'a> Facilitator<'a> {
                 reason: e.to_string(),
             })?;
         if let Some(error) = simulation.error {
-            return Ok(SettlementResponse {
+            return Ok(SettlementOutcome::Failed(SettlementResponse {
                 success: false,
                 error_reason: Some(format!("settlement simulation failed: {error}")),
                 payer: Some(params.payer.to_string()),
                 transaction: String::new(),
                 network,
                 amount: None,
-            });
+            }));
         }
         if let Err(e) = verify_transfer_effects(
             &simulation.events,
@@ -536,14 +536,14 @@ impl<'a> Facilitator<'a> {
             &params.recipient,
             params.amount,
         ) {
-            return Ok(SettlementResponse {
+            return Ok(SettlementOutcome::Failed(SettlementResponse {
                 success: false,
                 error_reason: Some(format!("settlement effects rejected: {e}")),
                 payer: Some(params.payer.to_string()),
                 transaction: String::new(),
                 network,
                 amount: None,
-            });
+            }));
         }
 
         let fee = i64::try_from(simulation.min_resource_fee)
@@ -591,27 +591,84 @@ impl<'a> Facilitator<'a> {
             unreachable!("sign_transaction always returns a v1 envelope")
         };
 
-        let response = self
-            .rpc
-            .send_transaction_polling(&TransactionEnvelope::Tx(signed_v1.clone()))
-            .await
-            .map_err(|e| X402Error::SettlementFailed {
-                reason: e.to_string(),
-            })?;
+        let envelope = TransactionEnvelope::Tx(signed_v1.clone());
+        let tx_hash = stellar_rpc_client::Client::transaction_hash(&envelope)
+            .map(|h| hex::encode(h))
+            .unwrap_or_default();
 
-        let transaction_hash = response.tx_hash.unwrap_or_default();
-        Ok(SettlementResponse {
+        let response_res = self
+            .rpc
+            .send_transaction_polling(&envelope)
+            .await;
+
+        match response_res {
+            Ok(response) => {
+                let transaction_hash = response.tx_hash.unwrap_or(tx_hash);
+                let resp = SettlementResponse {
             success: response.status == "SUCCESS",
             error_reason: if response.status == "SUCCESS" {
                 None
             } else {
-                Some(response.status)
+                        Some(response.status.clone())
             },
             payer: Some(params.payer.to_string()),
-            transaction: transaction_hash,
+                    transaction: transaction_hash.clone(),
             network,
             amount: Some(params.amount.to_string()),
+                };
+                if response.status == "SUCCESS" {
+                    Ok(SettlementOutcome::Settled(resp))
+                } else {
+                    Ok(SettlementOutcome::Failed(resp))
+                }
+            }
+            Err(e) => {
+                let err_str = e.to_string();
+                if err_str.to_lowercase().contains("timeout") || err_str.to_lowercase().contains("timed out") {
+                    Ok(SettlementOutcome::Pending {
+                        transaction_hash: tx_hash,
+                        network,
         })
+                } else {
+                    Err(X402Error::SettlementFailed {
+                        reason: err_str,
+                    })
+    }
+            }
+        }
+    }
+
+    /// Checks the final status of a pending settlement by transaction hash.
+    pub async fn check_pending_settlement(
+        &self,
+        transaction_hash: &str,
+        network: &str,
+        payer: Option<Address>,
+        amount: Option<i128>,
+    ) -> Result<SettlementStatus, X402Error> {
+        let tx_status = self
+            .rpc
+            .get_transaction(transaction_hash)
+            .await
+            .map_err(|e| X402Error::RpcFailed {
+                reason: e.to_string(),
+            })?;
+
+        match tx_status.status.as_str() {
+            "SUCCESS" => Ok(SettlementStatus::Settled(SettlementResponse {
+                success: true,
+                error_reason: None,
+                payer: payer.map(|p| p.to_string()),
+                transaction: transaction_hash.to_string(),
+                network: network.to_string(),
+                amount: amount.map(|a| a.to_string()),
+            })),
+            "NOT_FOUND" => Ok(SettlementStatus::Pending),
+            other => Ok(SettlementStatus::Failed {
+                transaction_hash: transaction_hash.to_string(),
+                reason: other.to_string(),
+            }),
+        }
     }
 
     /// `GET /supported`: advertises `exact` on whichever Stellar network
@@ -893,6 +950,74 @@ mod tests {
                 assert_eq!(ceiling_stroops, 50_000);
             }
             other => panic!("expected FeeExceedsCeiling, got {other:?}"),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn settle_mock_rpc_outcomes_confirmed_failed_and_pending() {
+        let facilitator_signer = TestSigner::from_seed([0x22; 32]);
+        let payer = TestSigner::from_seed([0x33; 32]);
+        let params = charge_params(&payer.address());
+        let request = request_for(&params, &payer);
+
+        // 1. Confirmed (SUCCESS) outcome
+        let rpc_success = MockRpc::spawn(CURRENT_LEDGER, ACCOUNT_SEQ_NUM, 100, events_for(&params)).await;
+        let rpc_client_success = stellar_rpc_client::Client::new(&rpc_success.url).expect("rpc client");
+        let facilitator_success = Facilitator::new(
+            &rpc_client_success,
+            &facilitator_signer,
+            NETWORK.to_string(),
+            FacilitatorConfig::default(),
+        );
+
+        let outcome = facilitator_success.settle(&request).await.expect("settle ok");
+        match outcome {
+            SettlementOutcome::Settled(resp) => {
+                assert!(resp.success);
+                assert!(!resp.transaction.is_empty());
+            }
+            other => panic!("expected SettlementOutcome::Settled, got {other:?}"),
+        }
+
+        // 2. Failed outcome (using MockRpc configured or custom failing rpc behavior if supported, or via simulation/status failure)
+        // A failed submission outcome from polling with non-SUCCESS status or failed rpc
+        let rpc_fail = MockRpc::spawn(CURRENT_LEDGER, ACCOUNT_SEQ_NUM, 100, events_for(&params)).await;
+        rpc_fail.set_send_transaction_status("FAILED").await;
+        let rpc_client_fail = stellar_rpc_client::Client::new(&rpc_fail.url).expect("rpc client");
+        let facilitator_fail = Facilitator::new(
+            &rpc_client_fail,
+            &facilitator_signer,
+            NETWORK.to_string(),
+            FacilitatorConfig::default(),
+        );
+
+        let outcome_fail = facilitator_fail.settle(&request).await.expect("settle ok");
+        match outcome_fail {
+            SettlementOutcome::Failed(resp) => {
+                assert!(!resp.success);
+                assert_eq!(resp.error_reason.as_deref(), Some("FAILED"));
+            }
+            other => panic!("expected SettlementOutcome::Failed, got {other:?}"),
+        }
+
+        // 3. Timed-out-but-pending outcome
+        let rpc_timeout = MockRpc::spawn(CURRENT_LEDGER, ACCOUNT_SEQ_NUM, 100, events_for(&params)).await;
+        rpc_timeout.set_send_transaction_timeout(true).await;
+        let rpc_client_timeout = stellar_rpc_client::Client::new(&rpc_timeout.url).expect("rpc client");
+        let facilitator_timeout = Facilitator::new(
+            &rpc_client_timeout,
+            &facilitator_signer,
+            NETWORK.to_string(),
+            FacilitatorConfig::default(),
+        );
+
+        let outcome_timeout = facilitator_timeout.settle(&request).await.expect("settle ok");
+        match outcome_timeout {
+            SettlementOutcome::Pending { transaction_hash, network } => {
+                assert!(!transaction_hash.is_empty());
+                assert_eq!(network, CAIP2);
+            }
+            other => panic!("expected SettlementOutcome::Pending, got {other:?}"),
         }
     }
 
