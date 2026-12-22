@@ -500,9 +500,17 @@ pub struct MppMultiNetworkServer<'a> {
 impl<'a> MppMultiNetworkServer<'a> {
     pub fn new(networks: Vec<MppServerNetwork<'a>>, config: MppServerConfig) -> Self {
         let mut servers = std::collections::HashMap::new();
+        let mut net_map = std::collections::HashMap::new();
         for net in networks {
+            if let Ok(caip) = caip2_for_passphrase(&net.network_passphrase) {
+                net_map.insert(net.network.clone(), caip.to_string());
+                net_map.insert(caip.to_string(), caip.to_string());
+            }
             let server = MppServer::new(net.rpc, net.signer, net.network_passphrase, config.clone());
-            servers.insert(net.network, server);
+            servers.insert(net.network.clone(), server);
+            if let Ok(caip) = caip2_for_passphrase(&server.network_passphrase) {
+                servers.insert(caip.to_string(), server);
+        }
         }
         Self { servers, config }
     }
@@ -539,7 +547,7 @@ impl<'a> MppMultiNetworkServer<'a> {
         &self,
         credential: &Credential,
         expected: &ChargeRequest,
-        current_time: DateTime<Utc>,
+        current_time: u64,
         already_consumed: bool,
     ) -> Result<(), MppError> {
         let server = self.server_for_network(&expected.method_details.network)?;
@@ -552,82 +560,12 @@ impl<'a> MppMultiNetworkServer<'a> {
         new_challenge_id: &str,
         realm: &str,
         request: &ChargeRequest,
-        expires: DateTime<Utc>,
+        expires: u64,
     ) -> Result<MppErrorResponse, MppError> {
         let server = self.server_for_network(&request.method_details.network)?;
         server.error_response(error, new_challenge_id, realm, request, expires)
     }
 }
-
-/// The MPP server: verifies and settles `"stellar"`/`"charge"` payments,
-/// optionally sponsoring transaction fees from its own account.
-/// Configuration for a single network endpoint within a multi-network `MppServer`.
-#[derive(Debug, Clone)]
-pub struct MppServerNetwork<'a> {
-    pub network_passphrase: String,
-    pub rpc: &'a stellar_rpc_client::Client,
-    pub signer: &'a dyn sorocharge_signer::Signer,
-}
-
-/// A multi-network MPP server supporting multiple networks.
-pub struct MppMultiNetworkServer<'a> {
-    networks: std::collections::HashMap<String, MppServerNetwork<'a>>,
-    config: MppServerConfig,
-}
-
-impl<'a> MppMultiNetworkServer<'a> {
-    pub fn new(networks: Vec<MppServerNetwork<'a>>, config: MppServerConfig) -> Self {
-        let mut map = std::collections::HashMap::new();
-        for net in networks {
-            if let Ok(caip) = crate::network::caip2_for_passphrase(&net.network_passphrase) {
-                map.insert(caip.to_string(), net);
-            }
-        }
-        Self { networks: map, config }
-    }
-
-    pub fn get_network(&self, network_spec: &str) -> Result<&MppServerNetwork<'a>, MppError> {
-        self.networks.get(network_spec).ok_or_else(|| MppError::UnsupportedNetwork { network: network_spec.to_string() })
-    }
-
-    pub fn build_challenge_header(
-        &self,
-        id: &str,
-        realm: &str,
-        request: &ChargeRequest,
-        expires: chrono::DateTime<chrono::Utc>,
-    ) -> Result<String, MppError> {
-        let net = self.get_network(&request.method_details.network)?;
-        let server = MppServer::new(net.rpc, net.signer, net.network_passphrase.clone(), self.config.clone());
-        server.build_challenge_header(id, realm, request, expires)
-    }
-
-    pub fn error_response(
-        &self,
-        error: &MppError,
-        new_challenge_id: &str,
-        realm: &str,
-        request: &ChargeRequest,
-        expires: chrono::DateTime<chrono::Utc>,
-    ) -> Result<MppErrorResponse, MppError> {
-        let net = self.get_network(&request.method_details.network)?;
-        let server = MppServer::new(net.rpc, net.signer, net.network_passphrase.clone(), self.config.clone());
-        server.error_response(error, new_challenge_id, realm, request, expires)
-    }
-
-    pub async fn settle_credential(
-        &self,
-        credential: &Credential,
-        expected: &ChargeRequest,
-        current_time: chrono::DateTime<chrono::Utc>,
-        already_consumed: bool,
-    ) -> Result<SettlementOutcome, MppError> {
-        let net = self.get_network(&expected.method_details.network)?;
-        let server = MppServer::new(net.rpc, net.signer, net.network_passphrase.clone(), self.config.clone());
-        server.settle_credential(credential, expected, current_time, already_consumed).await
-    }
-}
-
 pub struct MppServer<'a> {
     rpc: &'a stellar_rpc_client::Client,
     signer: &'a dyn Signer,
