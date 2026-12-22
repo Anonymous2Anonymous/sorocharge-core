@@ -572,11 +572,7 @@ pub struct MppServer<'a> {
     network_passphrase: String,
     config: MppServerConfig,
     server_next_sequence: Mutex<Option<i64>>,
-/// Time at which the current challenge was issued, set by
-    /// `build_challenge_header`. Used for replay protection in
-    /// `settle_push_mode` to verify the transaction's ledger close time
-    /// is after the challenge was issued.
-    challenge_issued_at: RwLock<Option<DateTime<Utc>>>,
+    challenge_issued_at: AtomicI64,
 }
 
 type VerifiedCommon = (u64, Address, i128, Address);
