@@ -514,16 +514,14 @@ impl<'a> MppMultiNetworkServer<'a> {
             let server = MppServer::new(
                 net.rpc,
                 net.signer,
-                net.network_passphrase,
+                net.network_passphrase.clone(),
                 config.clone(),
             );
-            servers.insert(net.network.clone(), server);
+            servers.insert(net.network.clone(), server.clone());
             if let Ok(caip) = caip2_for_passphrase(&net.network_passphrase) {
                 net_map.insert(net.network.clone(), caip.to_string());
                 net_map.insert(caip.to_string(), caip.to_string());
-                if let Some(s) = servers.get(&net.network) {
-                    servers.insert(caip.to_string(), s.clone());
-                }
+                servers.insert(caip.to_string(), server);
         }
         }
         Self {
@@ -532,7 +530,6 @@ impl<'a> MppMultiNetworkServer<'a> {
             config,
     }
     }
-
     pub fn server_for_network(&self, network: &str) -> Result<&MppServer<'a>, MppError> {
         if let Some(server) = self.servers.get(network) {
             return Ok(server);
