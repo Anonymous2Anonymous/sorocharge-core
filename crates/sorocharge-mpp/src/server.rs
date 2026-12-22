@@ -518,8 +518,12 @@ impl<'a> MppMultiNetworkServer<'a> {
                 config.clone(),
             );
             servers.insert(net.network.clone(), server);
-            if let Ok(caip) = caip2_for_passphrase(&server.network_passphrase) {
-                servers.insert(caip.to_string(), server);
+            if let Ok(caip) = caip2_for_passphrase(&net.network_passphrase) {
+                net_map.insert(net.network.clone(), caip.to_string());
+                net_map.insert(caip.to_string(), caip.to_string());
+                if let Some(s) = servers.get(&net.network) {
+                    servers.insert(caip.to_string(), s.clone());
+                }
         }
         }
         Self {
