@@ -404,7 +404,7 @@ mod issue_regression_tests {
         pubnet_req.currency =
             "CAZTGMZTGMZTGMZTGMZTGMZTGMZTGMZTGMZTGMZTGMZTGMZTGMZTGGJH".to_string();
 
-        let expires = Utc::now() + ChronoDuration::minutes(5);
+        let expires = now_unix_seconds().saturating_add(300);
 
         let header_testnet = server
             .build_challenge_header("ch-test", "api.example.com", &testnet_req, expires)
