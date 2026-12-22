@@ -369,7 +369,7 @@ mod issue_regression_tests {
 
     #[tokio::test]
     async fn multi_network_server_routes_challenges_and_settlements() {
-        use crate::server::{MppServerNetwork, MppMultiNetworkServer};
+        use crate::server::{MppMultiNetworkServer, MppServerNetwork};
         let rpc_testnet = MockRpc::spawn(CURRENT_LEDGER, ACCOUNT_SEQ_NUM).await;
         let rpc_pubnet = MockRpc::spawn(CURRENT_LEDGER, ACCOUNT_SEQ_NUM).await;
         let client_testnet = stellar_rpc_client::Client::new(&rpc_testnet.url).expect("client");
@@ -380,18 +380,18 @@ mod issue_regression_tests {
 
         let server = MppMultiNetworkServer::new(
             vec![
-            MppServerNetwork::new(
-                "stellar:testnet",
-                &client_testnet,
-                &signer_testnet,
-                "Test SDF Network ; September 2015",
-            ),
-            MppServerNetwork::new(
-                "stellar:pubnet",
-                &client_pubnet,
-                &signer_pubnet,
-                "Public Global Stellar Network ; September 2015",
-            ),
+                MppServerNetwork::new(
+                    "stellar:testnet",
+                    &client_testnet,
+                    &signer_testnet,
+                    "Test SDF Network ; September 2015",
+                ),
+                MppServerNetwork::new(
+                    "stellar:pubnet",
+                    &client_pubnet,
+                    &signer_pubnet,
+                    "Public Global Stellar Network ; September 2015",
+                ),
             ],
             MppServerConfig::default(),
         );
@@ -406,15 +406,26 @@ mod issue_regression_tests {
 
         let expires = now_unix_seconds().saturating_add(300);
 
+        // The challenge carries the charge request base64url-encoded, so the
+        // network is read back out of it rather than searched for as text.
+        let challenge_network = |header: &str| -> String {
+            let start = header.find("request=\"").expect("request param") + "request=\"".len();
+            let end = start + header[start..].find('"').expect("request end");
+            crate::header::decode_base64url_json::<ChargeRequest>(&header[start..end])
+                .expect("decode request")
+                .method_details
+                .network
+        };
+
         let header_testnet = server
             .build_challenge_header("ch-test", "api.example.com", &testnet_req, expires)
             .expect("testnet challenge");
-        assert!(header_testnet.contains("stellar:testnet"));
+        assert_eq!(challenge_network(&header_testnet), "stellar:testnet");
 
         let header_pubnet = server
             .build_challenge_header("ch-pub", "api.example.com", &pubnet_req, expires)
             .expect("pubnet challenge");
-        assert!(header_pubnet.contains("stellar:pubnet"));
+        assert_eq!(challenge_network(&header_pubnet), "stellar:pubnet");
 
         let unknown_req = ChargeRequest {
             method_details: MethodDetails {
@@ -423,13 +434,13 @@ mod issue_regression_tests {
             },
             ..charge_request(true)
         };
-        let unknown_err = server
-            .build_challenge_header("ch-unkn", "api.example.com", &unknown_req, expires);
+        let unknown_err =
+            server.build_challenge_header("ch-unkn", "api.example.com", &unknown_req, expires);
         assert!(matches!(
             unknown_err,
             Err(MppError::UnsupportedNetwork { .. })
         ));
-}
+    }
 }
 
 impl Default for MppServerConfig {
@@ -470,7 +481,7 @@ fn is_bad_sequence_error(error: &stellar_rpc_client::Error) -> bool {
 }
 
 /// A network-specific server entry for multi-network routing.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct MppServerNetwork<'a> {
     pub network: String,
     pub rpc: &'a stellar_rpc_client::Client,
@@ -499,17 +510,19 @@ impl<'a> MppServerNetwork<'a> {
 pub struct MppMultiNetworkServer<'a> {
     servers: std::collections::HashMap<String, MppServer<'a>>,
     network_passphrases: std::collections::HashMap<String, String>,
-    config: MppServerConfig,
 }
 
 impl<'a> MppMultiNetworkServer<'a> {
     pub fn new(networks: Vec<MppServerNetwork<'a>>, config: MppServerConfig) -> Self {
         let mut servers = std::collections::HashMap::new();
-        let mut net_map = std::collections::HashMap::new();
+        // Every accepted spelling of a network (its configured name and its
+        // CAIP-2 id) maps to the one name its server is stored under, so a
+        // single `MppServer` serves both without needing to be cloned.
+        let mut aliases = std::collections::HashMap::new();
         for net in networks {
+            aliases.insert(net.network.clone(), net.network.clone());
             if let Ok(caip) = caip2_for_passphrase(&net.network_passphrase) {
-                net_map.insert(net.network.clone(), caip.to_string());
-                net_map.insert(caip.to_string(), caip.to_string());
+                aliases.insert(caip.to_string(), net.network.clone());
             }
             let server = MppServer::new(
                 net.rpc,
@@ -517,27 +530,20 @@ impl<'a> MppMultiNetworkServer<'a> {
                 net.network_passphrase.clone(),
                 config.clone(),
             );
-            servers.insert(net.network.clone(), server.clone());
-            if let Ok(caip) = caip2_for_passphrase(&net.network_passphrase) {
-                net_map.insert(net.network.clone(), caip.to_string());
-                net_map.insert(caip.to_string(), caip.to_string());
-                servers.insert(caip.to_string(), server);
-        }
+            servers.insert(net.network.clone(), server);
         }
         Self {
             servers,
-            network_passphrases: net_map,
-            config,
-    }
+            network_passphrases: aliases,
+        }
     }
     pub fn server_for_network(&self, network: &str) -> Result<&MppServer<'a>, MppError> {
-        if let Some(server) = self.servers.get(network) {
+        if let Some(server) = self
+            .network_passphrases
+            .get(network)
+            .and_then(|name| self.servers.get(name))
+        {
             return Ok(server);
-        }
-        if let Some(caip) = self.network_passphrases.get(network) {
-            if let Some(server) = self.servers.get(caip) {
-                return Ok(server);
-            }
         }
         Err(MppError::UnsupportedNetwork {
             network: network.to_string(),
