@@ -22,10 +22,10 @@ pub use settlement::{
 };
 pub use types::{
     PaymentPayload, PaymentRequired, PaymentRequirements, ResourceInfo, SettleRequest,
-    SettlementResponse, StellarExtra, StellarPayload, SupportedKind, SupportedResponse,
-    VerifyRequest, VerifyResponse, MAX_AMOUNT_LEN, MAX_DESCRIPTION_LEN, MAX_ERROR_MESSAGE_LEN,
-    MAX_MIME_TYPE_LEN, MAX_NETWORK_LEN, MAX_SCHEME_LEN, MAX_STRKEY_LEN, MAX_TRANSACTION_LEN,
-    MAX_URL_LEN,
+    SettlementResponse, SettlementStatus, StellarExtra, StellarPayload, SupportedKind,
+    SupportedResponse, VerifyRequest, VerifyResponse, MAX_AMOUNT_LEN, MAX_DESCRIPTION_LEN,
+    MAX_ERROR_MESSAGE_LEN, MAX_MIME_TYPE_LEN, MAX_NETWORK_LEN, MAX_SCHEME_LEN, MAX_STRKEY_LEN,
+    MAX_TRANSACTION_LEN, MAX_URL_LEN,
 };
 
 /// Internal wire-format entry points exposed on a public path solely so this

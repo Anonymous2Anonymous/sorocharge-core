@@ -42,6 +42,75 @@ use crate::types::{
 const DEFAULT_ESTIMATED_LEDGER_SECONDS: u64 = 5;
 const DEFAULT_RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// Validates an unsponsored transaction's `timeBounds.maxTime` against the
+/// shared challenge expiry cap.
+///
+/// In Stellar's XDR, `maxTime == 0` means "no time bound". When a cap
+/// applies that is not acceptable: an unbounded transaction would otherwise
+/// bypass the challenge expiry entirely, so it is rejected rather than
+/// treated as trivially inside the window.
+fn check_unsponsored_max_time(max_time: u64, max_allowed: u64) -> Result<(), MppError> {
+    if max_time == 0 {
+        return Err(MppError::VerificationFailed {
+            reason: "unsponsored transaction has unbounded timeBounds.maxTime".to_string(),
+        });
+    }
+    if max_time > max_allowed {
+        return Err(MppError::VerificationFailed {
+            reason: "timeBounds.maxTime exceeds the challenge expiry".to_string(),
+        });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod max_time_bounds_tests {
+    use super::*;
+
+    /// The default cap when a challenge omits `expires`: the absolute time
+    /// `now + 300`, not the bare duration `300`.
+    fn default_expiry(now: u64) -> u64 {
+        now.saturating_add(300)
+    }
+
+    #[test]
+    fn default_window_accepts_a_realistic_max_time() {
+        let now = now_unix_seconds();
+        let max_allowed = default_expiry(now);
+        let max_time = now + 60;
+        assert!(max_time > 300, "maxTime is an absolute Unix timestamp");
+        assert!(check_unsponsored_max_time(max_time, max_allowed).is_ok());
+    }
+
+    #[test]
+    fn default_window_rejects_a_max_time_past_the_window() {
+        let now = now_unix_seconds();
+        let max_allowed = default_expiry(now);
+        let max_time = max_allowed + 1;
+        let error = check_unsponsored_max_time(max_time, max_allowed).unwrap_err();
+        assert!(matches!(error, MppError::VerificationFailed { .. }));
+    }
+
+    #[test]
+    fn unbounded_max_time_is_rejected_when_a_cap_applies() {
+        let now = now_unix_seconds();
+        let max_allowed = default_expiry(now);
+        let error = check_unsponsored_max_time(0, max_allowed).unwrap_err();
+        assert!(matches!(error, MppError::VerificationFailed { .. }));
+    }
+
+    #[test]
+    fn ledger_and_time_windows_share_one_expiry() {
+        let now = 1_700_000_000_u64;
+        let expires_at = default_expiry(now);
+        assert!(check_unsponsored_max_time(expires_at, expires_at).is_ok());
+        assert!(check_unsponsored_max_time(expires_at + 1, expires_at).is_err());
+        let seconds_until_expiry = expires_at.saturating_sub(now).max(1);
+        let ledger_timeout = seconds_until_expiry.div_ceil(DEFAULT_ESTIMATED_LEDGER_SECONDS);
+        assert_eq!(ledger_timeout, 300 / DEFAULT_ESTIMATED_LEDGER_SECONDS);
+    }
+}
+
 /// Server configuration. The MPP spec (unlike x402's `exact` scheme on
 /// Stellar) does not mandate a specific default fee ceiling — it only says
 /// servers "MUST maintain sufficient XLM balance" and "MAY reject new
@@ -1139,7 +1208,7 @@ impl<'a> MppServer<'a> {
                 });
             }
         } else if let Preconditions::Time(bounds) = &tx.cond {
-            check_unsponsored_max_time(bounds.max_time.0, expires_at)?;
+check_unsponsored_max_time(bounds.max_time.0, expires_at)?;
         } else {
             return Err(MppError::VerificationFailed {
                 reason: "unsponsored transaction must set timeBounds".to_string(),
@@ -1362,7 +1431,8 @@ impl<'a> MppServer<'a> {
         // what verify_entry's ExpirationExceedsAllowance check enforces
         // against expected.valid_until_ledger, so it has to be the real
         // value, not a placeholder.
-        let seconds_until_expiry = expires_at.saturating_sub(now_unix_seconds()).max(1);
+        let now = now_unix_seconds();
+        let seconds_until_expiry = expires_at.saturating_sub(now).max(1);
         let ledger_timeout = seconds_until_expiry.div_ceil(DEFAULT_ESTIMATED_LEDGER_SECONDS);
         let valid_until_ledger =
             // ledger_timeout is the result of dividing seconds_until_expiry by 5
@@ -1407,7 +1477,7 @@ impl<'a> MppServer<'a> {
                 });
             }
         } else if let Preconditions::Time(bounds) = &tx.cond {
-            check_unsponsored_max_time(bounds.max_time.0, expires_at)?;
+check_unsponsored_max_time(bounds.max_time.0, expires_at)?;
         } else {
             return Err(MppError::VerificationFailed {
                 reason: "unsponsored transaction must set timeBounds".to_string(),

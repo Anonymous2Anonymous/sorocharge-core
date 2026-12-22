@@ -247,7 +247,15 @@ pub enum X402Error {
     /// settlement failed: the transaction may already be in flight and can
     /// still settle on-chain. Callers must not blindly re-sign and resend;
     /// reconcile the transaction before retrying.
-    SettlementUnknown { reason: String },
+    ///
+    /// `transaction` is the hash of the transaction that may be in flight,
+    /// when one had been built; pass it to
+    /// [`Facilitator::settlement_status`](crate::Facilitator::settlement_status)
+    /// to find out how it ended.
+    SettlementUnknown {
+        reason: String,
+        transaction: Option<String>,
+    },
     /// `extra.areFeesSponsored` was `false`. The `exact` scheme on Stellar
     /// defines only the facilitator-sponsored flow, so there is no transaction
     /// shape either side could use without contradicting the flag.
@@ -348,9 +356,16 @@ Self::InvalidAmount { amount } => write!(f, "invalid amount: {amount}"),
             Self::InvalidNetwork { network } => write!(f, "invalid network: {network}"),
             Self::InvalidScheme { scheme } => write!(f, "invalid scheme: {scheme}"),
             Self::InvalidMaxTimeoutSeconds { max_timeout_seconds } => write!(f, "invalid max_timeout_seconds: {max_timeout_seconds}"),
-            Self::SettlementUnknown { reason } => {
-                write!(f, "settlement outcome unknown: {reason}")
-            }
+            Self::SettlementUnknown {
+                reason,
+                transaction,
+            } => match transaction {
+                Some(hash) => write!(
+                    f,
+                    "settlement outcome unknown: {reason} (transaction {hash})"
+                ),
+                None => write!(f, "settlement outcome unknown: {reason}"),
+            },
             Self::UnsponsoredFeesUnsupported => write!(
                 f,
                 "extra.areFeesSponsored is false, but the exact scheme on Stellar only defines \
