@@ -368,20 +368,18 @@ mod issue_regression_tests {
     }
 
     #[tokio::test]
-    async fn multi_network_server_routes_challenges_and_settlements()
-    {
-        use crate::server::{MppServerNetwork, MppMultiNetworkServer};
+    async fn multi_network_server_routes_challenges_and_settlements() {
+        use crate::server::{MppMultiNetworkServer, MppServerNetwork};
         let rpc_testnet = MockRpc::spawn(CURRENT_LEDGER, ACCOUNT_SEQ_NUM).await;
         let rpc_pubnet = MockRpc::spawn(CURRENT_LEDGER, ACCOUNT_SEQ_NUM).await;
         let client_testnet = stellar_rpc_client::Client::new(&rpc_testnet.url).expect("client");
-        let client_pubnet = stellar_rpc_client::Client::new(&rpc_pubnet.url).expect(
-            "client",
-        );
+        let client_pubnet = stellar_rpc_client::Client::new(&rpc_pubnet.url).expect("client");
 
         let signer_testnet = TestSigner::from_seed([0x22; 32]);
         let signer_pubnet = TestSigner::from_seed([0x33; 32]);
 
-        let server = MppMultiNetworkServer::new(vec![
+        let server = MppMultiNetworkServer::new(
+            vec![
             MppServerNetwork::new(
                 "stellar:testnet",
                 &client_testnet,
@@ -394,14 +392,17 @@ mod issue_regression_tests {
                 &signer_pubnet,
                 "Public Global Stellar Network ; September 2015",
             ),
-        ], MppServerConfig::default());
+            ],
+            MppServerConfig::default(),
+        );
 
         let mut testnet_req = charge_request(true);
         testnet_req.method_details.network = "stellar:testnet".to_string();
 
         let mut pubnet_req = charge_request(true);
         pubnet_req.method_details.network = "stellar:pubnet".to_string();
-        pubnet_req.currency = "CAZTGMZTGMZTGMZTGMZTGMZTGMZTGMZTGMZTGMZTGMZTGMZTGMZTGGJH".to_string();
+        pubnet_req.currency =
+            "CAZTGMZTGMZTGMZTGMZTGMZTGMZTGMZTGMZTGMZTGMZTGMZTGMZTGGJH".to_string();
 
         let expires = Utc::now() + ChronoDuration::minutes(5);
 
@@ -422,9 +423,12 @@ mod issue_regression_tests {
             },
             ..charge_request(true)
         };
-        let unknown_err = server
-            .build_challenge_header("ch-unkn", "api.example.com", &unknown_req, expires);
-        assert!(matches!(unknown_err, Err(MppError::UnsupportedNetwork { .. })));
+        let unknown_err =
+            server.build_challenge_header("ch-unkn", "api.example.com", &unknown_req, expires);
+        assert!(matches!(
+            unknown_err,
+            Err(MppError::UnsupportedNetwork { .. })
+        ));
 }
 }
 
@@ -506,7 +510,8 @@ impl<'a> MppMultiNetworkServer<'a> {
                 net_map.insert(net.network.clone(), caip.to_string());
                 net_map.insert(caip.to_string(), caip.to_string());
             }
-            let server = MppServer::new(net.rpc, net.signer, net.network_passphrase, config.clone());
+            let server =
+               MppServer::new(net.rpc, net.signer, net.network_passphrase, config.clone());
             servers.insert(net.network.clone(), server);
             if let Ok(caip) = caip2_for_passphrase(&server.network_passphrase) {
                 servers.insert(caip.to_string(), server);
@@ -516,7 +521,9 @@ impl<'a> MppMultiNetworkServer<'a> {
     }
 
     pub fn server_for_network(&self, network: &str) -> Result<&MppServer<'a>, MppError> {
-        self.servers.get(network).ok_or_else(|| MppError::UnsupportedNetwork {
+        self.servers
+            .get(network)
+            .ok_or_else(|| MppError::UnsupportedNetwork {
             network: network.to_string(),
         })
     }
@@ -540,7 +547,9 @@ impl<'a> MppMultiNetworkServer<'a> {
         already_consumed: bool,
     ) -> Result<SettlementOutcome, MppError> {
         let server = self.server_for_network(&expected.method_details.network)?;
-        server.settle_credential(credential, expected, current_time, already_consumed).await
+        server
+            .settle_credential(credential, expected, current_time, already_consumed)
+            .await
     }
 
     pub async fn verify_credential(
@@ -551,7 +560,9 @@ impl<'a> MppMultiNetworkServer<'a> {
         already_consumed: bool,
     ) -> Result<(), MppError> {
         let server = self.server_for_network(&expected.method_details.network)?;
-        server.verify_credential(credential, expected, current_time, already_consumed).await
+        server
+            .verify_credential(credential, expected, current_time, already_consumed)
+            .await
     }
 
     pub fn error_response(
