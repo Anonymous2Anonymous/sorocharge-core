@@ -498,6 +498,7 @@ impl<'a> MppServerNetwork<'a> {
 /// based on `method_details.network`.
 pub struct MppMultiNetworkServer<'a> {
     servers: std::collections::HashMap<String, MppServer<'a>>,
+    network_passphrases: std::collections::HashMap<String, String>,
     config: MppServerConfig,
 }
 
@@ -517,13 +518,23 @@ impl<'a> MppMultiNetworkServer<'a> {
                 servers.insert(caip.to_string(), server);
         }
         }
-        Self { servers, config }
+        Self {
+            servers,
+            network_passphrases: net_map,
+            config,
+    }
     }
 
     pub fn server_for_network(&self, network: &str) -> Result<&MppServer<'a>, MppError> {
-        self.servers
-            .get(network)
-            .ok_or_else(|| MppError::UnsupportedNetwork {
+        if let Some(server) = self.servers.get(network) {
+            return Ok(server);
+        }
+        if let Some(caip) = self.network_passphrases.get(network) {
+            if let Some(server) = self.servers.get(caip) {
+                return Ok(server);
+            }
+        }
+        Err(MppError::UnsupportedNetwork {
             network: network.to_string(),
         })
     }
