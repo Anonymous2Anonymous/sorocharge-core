@@ -369,7 +369,7 @@ mod issue_regression_tests {
 
     #[tokio::test]
     async fn multi_network_server_routes_challenges_and_settlements() {
-        use crate::server::{MppMultiNetworkServer, MppServerNetwork};
+        use crate::server::{MppServerNetwork, MppMultiNetworkServer};
         let rpc_testnet = MockRpc::spawn(CURRENT_LEDGER, ACCOUNT_SEQ_NUM).await;
         let rpc_pubnet = MockRpc::spawn(CURRENT_LEDGER, ACCOUNT_SEQ_NUM).await;
         let client_testnet = stellar_rpc_client::Client::new(&rpc_testnet.url).expect("client");
@@ -423,8 +423,8 @@ mod issue_regression_tests {
             },
             ..charge_request(true)
         };
-        let unknown_err =
-            server.build_challenge_header("ch-unkn", "api.example.com", &unknown_req, expires);
+        let unknown_err = server
+            .build_challenge_header("ch-unkn", "api.example.com", &unknown_req, expires);
         assert!(matches!(
             unknown_err,
             Err(MppError::UnsupportedNetwork { .. })
@@ -511,8 +511,12 @@ impl<'a> MppMultiNetworkServer<'a> {
                 net_map.insert(net.network.clone(), caip.to_string());
                 net_map.insert(caip.to_string(), caip.to_string());
             }
-            let server =
-               MppServer::new(net.rpc, net.signer, net.network_passphrase, config.clone());
+            let server = MppServer::new(
+                net.rpc,
+                net.signer,
+                net.network_passphrase,
+                config.clone(),
+            );
             servers.insert(net.network.clone(), server);
             if let Ok(caip) = caip2_for_passphrase(&server.network_passphrase) {
                 servers.insert(caip.to_string(), server);
